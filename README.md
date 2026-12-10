@@ -83,9 +83,9 @@ No test here compares the crate with a real Interface 1 or Microdrive.
 ## Known accuracy bugs
 
 Every Emu198x chip shares one issue tracker, in the
-[emulator's repository](https://github.com/emu198x/emu198x/issues?q=is%3Aissue%20is%3Aopen%20label%3Achip%3Aperipheral-sinclair-zx-spectrum-interface1),
+[emulator's repository](https://github.com/emu198x/emu198x/issues?q=is%3Aissue%20is%3Aopen%20label%3Achip%3Asinclair-zx-spectrum-interface1),
 where this crate's issues carry the
-`chip:peripheral-sinclair-zx-spectrum-interface1` label. This list was last
+`chip:sinclair-zx-spectrum-interface1` label. This list was last
 checked against it on 10 December 2026.
 
 No accuracy bugs are open against this crate.
