@@ -65,18 +65,15 @@ is on docs.rs.
 
 The tests are unit tests in
 [`src/tests.rs`](https://github.com/emu198x/peripheral-sinclair-zx-spectrum-interface1/blob/main/crates/emu198x-peripheral-sinclair-zx-spectrum-interface1/src/tests.rs).
-They use a stand-in ROM and name no outside source. The source's header
-comments record where the rules came from: Fuse's `peripherals/if1.c` and
-`z80/z80_ops.c` for the port decoding, the status and control bits, the drive
-chain and the block model; the umbrella project's `interface1-reference.md`
-for the trap addresses and register map; and libspectrum's `microdrive.c` for
-the cartridge layout.
+They act out the loops in Sinclair's ROM with its real byte and polling counts,
+for both editions, and name the ROM address or manual section they follow.
 
 | Area | Checked against |
 |---|---|
-| Port decoding, status and control bits, drive chain, block model | Rules taken from Fuse; the tests assert them and name no other source |
-| Trap addresses and register map | Rules taken from the 198x `interface1-reference.md`; the tests name no other source |
-| Cartridge layout | Rules taken from libspectrum's `microdrive.c`; the tests name no other source |
+| Ports, status and control bits, drive chain, write protection | Sinclair's *ZX Interface 1, Interface 2 and Microdrive Service Manual* |
+| Paging, gap and sync, block layout, first edition | Gianluca Carri's *The Shadow ROM Disassembly* (Melbourne House, 1985) |
+| Gap, sync, writing and formatting, second edition | The ROM's own code |
+| The whole interface | Both editions of the real ROM format a cartridge, save, list, load, run and erase a program on an emulated 48K Spectrum. I ran this by hand; the ROM isn't ours to include |
 
 No test here compares the crate with a real Interface 1 or Microdrive.
 
@@ -94,15 +91,16 @@ No accuracy bugs are open against this crate.
 
 These are places where I don't know that the crate is right.
 
-- **The rules come from an emulator, not from hardware.** The ports, drive
-  chain and block model follow Fuse. I have no measurement from a real
-  Interface 1 to check them.
-- **Tape timing.** The tape loop is modelled by position, not by time. The real
-  tape runs at a fixed speed, so a program that times its polling would see a
-  difference. The source says the Interface 1 ROM does not.
+- **Nothing here has been measured.** The rules come from Sinclair's manual and
+  ROM. I have no measurement from a real Interface 1 to check them.
+- **Tape timing.** The tape moves when a program uses the ports, not with time.
+  The real tape runs at a fixed speed, so a program that times its polling
+  would see a difference. Both editions of the ROM work without it.
 
 ## Not modelled
 
+- **Erasing without writing.** The erase line is ignored, so a block keeps its
+  old data until something is written over it.
 - **The ZX Net as a network.** The crate keeps the register bits and nothing
   is connected to the line. Networking between machines is open as
   [emu198x#61](https://github.com/emu198x/emu198x/issues/61).

@@ -1,114 +1,82 @@
-//! The cartridge's tape loop as the drive sees it.
+//! A Microdrive cartridge: a loop of tape cut into sectors.
 //!
-//! A Microdrive cartridge is an endless loop of tape holding up to 254
-//! sectors. Each sector is two blocks the Interface 1 ROM writes: a
-//! 15-byte sector header, then a record header, 512 bytes of data and a
-//! checksum. The drive synthesises the preambles of ten `$00` and two
-//! `$FF` bytes before each block and the gaps between them, so a
-//! [`MicrodriveTape`] holds only the sectors, in tape order, and the
-//! write-protect tab.
+//! "The Shadow ROM Disassembly" gives the layout. FORMAT (`$1B6E`) writes
+//! each sector as a header block and then a data block. Without their
+//! preambles they are:
 //!
-//! This is the layout the drive needs, not a file format. Loading and
-//! saving `.mdr` files is a format crate's job: a host reads the file,
-//! hands the sectors and the tab to [`MicrodriveTape::new`], and writes
-//! [`MicrodriveTape::sectors`] back out. The layout follows libspectrum's
-//! `microdrive.c` (GPL-2, used for facts only), which is what Fuse reads
-//! and writes.
+//! - header, 15 bytes: flag, sector number, two unused bytes, the ten
+//!   character cartridge name, checksum (read whole by GET-M-HD, `$18A3`)
+//! - data block, 528 bytes: a 15-byte record descriptor laid out like the
+//!   header, 512 bytes of data, checksum (read whole by GET-M-BUF, `$18A9`)
 
-/// Bytes in a sector header, and in a record header.
+/// Bytes in a header, and in the record descriptor that starts a data block.
 pub const HEADER_LEN: usize = 15;
-/// Bytes of data in a record.
+/// Bytes of user data in a sector.
 pub const DATA_LEN: usize = 512;
-/// Bytes in one sector: the sector header, the record header, the data
-/// and the data checksum.
+/// Bytes kept for one sector: header, record descriptor, data, checksum.
 pub const SECTOR_LEN: usize = HEADER_LEN + HEADER_LEN + DATA_LEN + 1;
-/// The most sectors a cartridge's tape holds.
+/// Most sectors on a tape. FORMAT numbers them from 254 down to 1
+/// (`$1B8A`-`$1C08`).
 pub const MAX_SECTORS: usize = 254;
-/// The fewest sectors [`MicrodriveTape::blank`] makes, as Fuse makes a
-/// new cartridge.
+/// Fewest sectors [`MicrodriveTape::blank`] makes.
 pub const MIN_SECTORS: usize = 10;
 
-/// The sectors on a cartridge's tape loop, and its write-protect tab.
+/// The contents of a cartridge, as sectors in tape order.
+///
+/// Preambles and gaps are not held.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MicrodriveTape {
     sectors: Vec<u8>,
-    /// Whether the cartridge's write-protect tab is broken off.
+    /// True when the write-protect tab has been removed.
     pub write_protected: bool,
 }
 
 impl MicrodriveTape {
-    /// A tape holding `sectors`, a whole number of [`SECTOR_LEN`]-byte
-    /// sectors in tape order. Returns `None` unless there are 1 to
-    /// [`MAX_SECTORS`] of them.
+    /// Makes a tape from whole sectors of [`SECTOR_LEN`] bytes.
+    ///
+    /// Returns `None` unless there are 1 to [`MAX_SECTORS`] of them.
     #[must_use]
     pub fn new(sectors: Vec<u8>, write_protected: bool) -> Option<Self> {
+        let whole = sectors.len().is_multiple_of(SECTOR_LEN);
         let count = sectors.len() / SECTOR_LEN;
-        if !sectors.len().is_multiple_of(SECTOR_LEN) || !(1..=MAX_SECTORS).contains(&count) {
-            return None;
-        }
-        Some(Self {
+        (whole && (1..=MAX_SECTORS).contains(&count)).then_some(Self {
             sectors,
             write_protected,
         })
     }
 
-    /// An unformatted tape of `sectors` sectors, every byte `$FF`, as
-    /// Fuse makes a new cartridge. The count is clamped to
-    /// [`MIN_SECTORS`]`..=`[`MAX_SECTORS`].
+    /// Makes an unformatted tape: every byte `$FF`, not write protected.
+    ///
+    /// The count is held to [`MIN_SECTORS`]..=[`MAX_SECTORS`].
     #[must_use]
-    pub fn blank(sectors: usize) -> Self {
-        let sectors = sectors.clamp(MIN_SECTORS, MAX_SECTORS);
+    pub fn blank(sector_count: usize) -> Self {
+        let count = sector_count.clamp(MIN_SECTORS, MAX_SECTORS);
         Self {
-            sectors: vec![0xFF; sectors * SECTOR_LEN],
+            sectors: vec![0xFF; count * SECTOR_LEN],
             write_protected: false,
         }
     }
 
-    /// The number of sectors on the tape.
+    /// How many sectors the tape holds.
     #[must_use]
-    pub fn sector_count(&self) -> usize {
+    pub const fn sector_count(&self) -> usize {
         self.sectors.len() / SECTOR_LEN
     }
 
-    /// Every sector, in tape order.
+    /// Every sector's bytes, in tape order.
     #[must_use]
     pub fn sectors(&self) -> &[u8] {
         &self.sectors
     }
 
-    /// One sector's [`SECTOR_LEN`] bytes, or `None` past the end of the
-    /// tape.
+    /// One sector's bytes, counted from the start of the tape.
     #[must_use]
     pub fn sector(&self, index: usize) -> Option<&[u8]> {
-        self.sectors
-            .get(index * SECTOR_LEN..(index + 1) * SECTOR_LEN)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn new_takes_whole_sectors_up_to_the_most_a_tape_holds() {
-        assert!(MicrodriveTape::new(vec![0; SECTOR_LEN], false).is_some());
-        assert!(MicrodriveTape::new(vec![0; MAX_SECTORS * SECTOR_LEN], true).is_some());
-        assert!(MicrodriveTape::new(Vec::new(), false).is_none());
-        assert!(MicrodriveTape::new(vec![0; SECTOR_LEN + 1], false).is_none());
-        assert!(MicrodriveTape::new(vec![0; (MAX_SECTORS + 1) * SECTOR_LEN], false).is_none());
+        let (sectors, _) = self.sectors.as_chunks::<SECTOR_LEN>();
+        sectors.get(index).map(|sector| &sector[..])
     }
 
-    #[test]
-    fn blank_clamps_its_length_and_fills_with_ff() {
-        let tape = MicrodriveTape::blank(1);
-        assert_eq!(tape.sector_count(), MIN_SECTORS);
-        assert!(tape.sectors().iter().all(|&b| b == 0xFF));
-        assert!(!tape.write_protected);
-        assert_eq!(MicrodriveTape::blank(1000).sector_count(), MAX_SECTORS);
-        assert_eq!(
-            tape.sector(MIN_SECTORS - 1).map(<[u8]>::len),
-            Some(SECTOR_LEN)
-        );
-        assert!(tape.sector(MIN_SECTORS).is_none());
+    pub(crate) fn sectors_mut(&mut self) -> &mut [u8] {
+        &mut self.sectors
     }
 }
