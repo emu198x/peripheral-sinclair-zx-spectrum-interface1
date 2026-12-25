@@ -8,11 +8,9 @@ An earlier version followed Fuse's `if1.c` (GPL-2.0-or-later). It has been
 replaced, by a writer who worked only from the documents below and had not been
 shown the old code. We found no code taken from a copyleft program.
 
-**What is left from before:** the saved state. It still stores the same list of
-values, in the same order, as Fuse's Microdrive structure, so that existing
-saved states load. The code that reads and writes it is ours. Every 48K and 128K
-saved state contains it, so we'll replace it the next time a change stops older
-Spectrum saves loading anyway.
+**Saved states:** version 0.1 stored the same list of values, in the same order,
+as Fuse's Microdrive structure. Version 0.2 replaces that with the drive's own
+fields, so it can't load states saved by 0.1.
 
 **Where its facts come from:** Gianluca Carri's *The Shadow ROM Disassembly*
 (1985), Sinclair's Interface 1 and Microdrive service manual, and the second
