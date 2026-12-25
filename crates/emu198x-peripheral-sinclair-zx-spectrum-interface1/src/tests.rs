@@ -704,28 +704,28 @@ fn load(bytes: &[u8]) -> Result<Interface1, postcard::Error> {
 
 /// One drive's fields, for writing out by hand.
 struct RawDrive {
+    block: usize,
+    offset: usize,
+    moved: usize,
+    counts: [u8; 3],
     sectors: Vec<u8>,
     preambles: Vec<u8>,
-    head: usize,
-    moved: usize,
-    block_len: usize,
-    counts: [u8; 3],
 }
 
 impl RawDrive {
     fn bytes(&self) -> Vec<u8> {
-        let mut bytes = vec![1]; // a cartridge
+        let mut bytes = vec![1]; // motor on
+        bytes.extend(varint(self.block));
+        bytes.extend(varint(self.offset));
+        bytes.extend(varint(self.moved));
+        bytes.extend(self.counts); // gap, sync, last byte
+        bytes.push(1); // a cartridge
         bytes.extend(varint(self.sectors.len()));
         bytes.extend(&self.sectors);
         bytes.push(0); // not protected
         bytes.extend(varint(self.preambles.len()));
         bytes.extend(&self.preambles);
         bytes.push(1); // modified
-        bytes.push(1); // motor on
-        bytes.extend(varint(self.head));
-        bytes.extend(varint(self.moved));
-        bytes.extend(varint(self.block_len));
-        bytes.extend(self.counts); // last byte, gap, sync
         bytes
     }
 }
@@ -738,18 +738,12 @@ fn saved(rom: &[u8], drive: &[u8]) -> Vec<u8> {
     bytes.push(1); // paged
     bytes.extend(drive);
     for _ in 1..MICRODRIVE_COUNT {
-        bytes.extend([0, 0, 0, 0, 15, 0xFF, 8, 8]);
+        bytes.extend([0, 0, 0, 0, 8, 8, 0xFF, 0]);
     }
     bytes.extend([1, 0, 1, 0]); // CLK, DATA, CTS, WAIT
     bytes.push(1); // output line
     bytes.extend([0, 1, 0, 1]); // net_in, tx, dtr, busy
     bytes
-}
-
-fn formatted_states(sectors: usize) -> Vec<u8> {
-    (0..512)
-        .map(|index| if index % 256 < sectors { 0xFF } else { 0 })
-        .collect()
 }
 
 #[test]
@@ -777,12 +771,12 @@ fn the_saved_form_is_these_bytes() {
     let mut sectors = tape.sectors().to_vec();
     sectors[15..18].copy_from_slice(&[1, 2, 3]);
     let drive = RawDrive {
-        counts: [sectors[14], 7, 8],
-        sectors,
-        preambles: formatted_states(10),
-        head: 18,
+        block: 1,
+        offset: 3,
         moved: 15,
-        block_len: 528,
+        counts: [7, 8, sectors[14]],
+        sectors,
+        preambles: vec![0xFF; 20],
     };
     let expected = saved(&image, &drive.bytes());
     assert_eq!(save(&rom.interface), expected);
@@ -793,7 +787,7 @@ fn the_saved_form_is_these_bytes() {
 fn a_new_interface_saves_as_no_rom_and_eight_empty_drives() {
     let mut expected = vec![0, 0, 0];
     for _ in 0..MICRODRIVE_COUNT {
-        expected.extend([0, 0, 0, 0, 15, 0xFF, 8, 8]);
+        expected.extend([0, 0, 0, 0, 8, 8, 0xFF, 0]);
     }
     expected.extend([0; 9]);
     assert_eq!(save(&Interface1::new()), expected);
@@ -834,17 +828,16 @@ fn a_save_at_any_point_carries_on_where_it_was() {
 
 #[test]
 fn files_with_other_gap_and_sync_counts_still_read() {
-    // Existing files hold 0 to 15 in each.
     let tape = formatted_tape(10);
     for gap in 0..=15 {
         for sync in 0..=15 {
             let drive = RawDrive {
-                sectors: tape.sectors().to_vec(),
-                preambles: vec![0xFF; 512],
-                head: 543,
+                block: 2,
+                offset: 0,
                 moved: 0,
-                block_len: 15,
-                counts: [0, gap, sync],
+                counts: [gap, sync, 0],
+                sectors: tape.sectors().to_vec(),
+                preambles: vec![0xFF; 20],
             };
             let bytes = saved(&[0; INTERFACE1_ROM_BYTES], &drive.bytes());
             let interface = load(&bytes).expect("a good file");
@@ -860,21 +853,24 @@ fn files_with_other_gap_and_sync_counts_still_read() {
 
 #[test]
 fn odd_values_in_a_file_never_panic() {
-    let numbers = [0, 1, 11, 12, 14, 15, 527, 528, 542, 543, 5429, usize::MAX];
-    for head in numbers {
-        for moved in numbers {
-            for block_len in [0, 15, 528, usize::MAX] {
+    let numbers = [0, 1, 11, 12, 14, 15, 16, 19, 20, 527, 528, 529, usize::MAX];
+    for block in numbers {
+        for offset in numbers {
+            for moved in numbers {
                 for state in [0, 5, 200, 255] {
                     let drive = RawDrive {
-                        sectors: vec![0x5A; SECTOR_LEN * 10],
-                        preambles: vec![state; 512],
-                        head,
+                        block,
+                        offset,
                         moved,
-                        block_len,
                         counts: [state; 3],
+                        sectors: vec![0x5A; SECTOR_LEN * 10],
+                        preambles: vec![state; 20],
                     };
                     let bytes = saved(&[0; INTERFACE1_ROM_BYTES], &drive.bytes());
-                    let loaded = load(&bytes).expect("a well-formed file");
+                    let length = if block % 2 == 0 { 15 } else { 528 };
+                    let loaded = load(&bytes);
+                    assert_eq!(loaded.is_ok(), block < 20 && offset <= length);
+                    let Ok(loaded) = loaded else { continue };
                     let mut interface = loaded.clone();
                     for port in [0xE7, 0xE7, 0xEF, 0xE7, 0xEF, 0xEF] {
                         interface.read(port);
@@ -901,21 +897,29 @@ fn files_with_impossible_sizes_are_refused() {
     let image = [0; INTERFACE1_ROM_BYTES];
     let drive = |sectors: usize, preambles: usize| {
         RawDrive {
+            block: 0,
+            offset: 0,
+            moved: 0,
+            counts: [0; 3],
             sectors: vec![0; sectors],
             preambles: vec![0; preambles],
-            head: 0,
-            moved: 0,
-            block_len: 15,
-            counts: [0; 3],
         }
         .bytes()
     };
-    assert!(load(&saved(&image, &drive(SECTOR_LEN, 512))).is_ok());
-    assert!(load(&saved(&image, &drive(0, 512))).is_err());
-    assert!(load(&saved(&image, &drive(SECTOR_LEN - 1, 512))).is_err());
-    assert!(load(&saved(&image, &drive(SECTOR_LEN * 255, 512))).is_err());
-    assert!(load(&saved(&image, &drive(SECTOR_LEN, 511))).is_err());
-    assert!(load(&saved(&image[1..], &drive(SECTOR_LEN, 512))).is_err());
+    assert!(load(&saved(&image, &drive(SECTOR_LEN, 2))).is_ok());
+    assert!(load(&saved(&image, &drive(0, 0))).is_err());
+    assert!(load(&saved(&image, &drive(SECTOR_LEN - 1, 2))).is_err());
+    assert!(load(&saved(&image, &drive(SECTOR_LEN * 255, 510))).is_err());
+    assert!(load(&saved(&image, &drive(SECTOR_LEN, 1))).is_err());
+    assert!(load(&saved(&image, &drive(SECTOR_LEN, 3))).is_err());
+    assert!(load(&saved(&image[1..], &drive(SECTOR_LEN, 2))).is_err());
+}
+
+#[test]
+fn an_empty_drive_away_from_the_start_is_refused() {
+    let image = [0; INTERFACE1_ROM_BYTES];
+    assert!(load(&saved(&image, &[0, 0, 0, 0, 8, 8, 0xFF, 0])).is_ok());
+    assert!(load(&saved(&image, &[0, 1, 0, 0, 8, 8, 0xFF, 0])).is_err());
 }
 
 /// The loops that differ in the ROM's second edition. SW-MOTOR (`$1565`),
